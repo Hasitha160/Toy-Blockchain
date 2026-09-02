@@ -1,77 +1,68 @@
 package wallet
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
+	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
-	"math/big"
+	"errors"
 )
 
 type Wallet struct {
-	PrivateKey *ecdsa.PrivateKey
-	PublicKey  []byte
+	PrivateKey ed25519.PrivateKey
+	PublicKey  ed25519.PublicKey
 	Address    string
 }
 
-// NewWallet මඟින් අලුත් Key Pair එකක් සහ Wallet Address එකක් සාදයි
+// NewWallet generates a fresh Ed25519 key pair and derives the hex address
 func NewWallet() (*Wallet, error) {
-	// P-256 Curve එක භාවිතයෙන් Private Key එක සාදයි
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
 	}
 
-	// Public Key එක Bytes වලට හැරවීම (X සහ Y ඛණ්ඩාංක එකතු කර)
-	pubKeyBytes := append(privateKey.PublicKey.X.Bytes(), privateKey.PublicKey.Y.Bytes()...)
-
-	// Public Key එක Hash කර Wallet Address එක සෑදීම
-	hash := sha256.Sum256(pubKeyBytes)
-	address := hex.EncodeToString(hash[:])[:20] // මුල් අකුරු 20 Address එක ලෙස ගනී
+	address := hex.EncodeToString(pub)
 
 	return &Wallet{
-		PrivateKey: privateKey,
-		PublicKey:  pubKeyBytes,
+		PrivateKey: priv,
+		PublicKey:  pub,
 		Address:    address,
 	}, nil
 }
 
-// SignData මඟින් දත්තයකට Private Key එකෙන් අත්සනක් (Signature) තබයි
-func (w *Wallet) Sign(data []byte) (string, error) {
-	hash := sha256.Sum256(data)
-	r, s, err := ecdsa.Sign(rand.Reader, w.PrivateKey, hash[:])
-	if err != nil {
-		return "", err
-	}
-	// R සහ S අගයන් එකතු කර signature string එක සාදයි
-	signature := append(r.Bytes(), s.Bytes()...)
-	return hex.EncodeToString(signature), nil
+// Sign signs arbitrary data bytes using the Ed25519 private key
+func (w *Wallet) Sign(data []byte) string {
+	sig := ed25519.Sign(w.PrivateKey, data)
+	return hex.EncodeToString(sig)
 }
 
-// VerifySignature මඟින් අත්සන නිවැරදිදැයි Public Key එක භාවිතයෙන් පරීක්ෂා කරයි
-func VerifySignature(pubKeyBytes []byte, data []byte, sigHex string) bool {
-	sigBytes, err := hex.DecodeString(sigHex)
-	if err != nil || len(sigBytes) == 0 {
+// VerifySignature validates that an Ed25519 signature is authentic for the given data and public key
+func VerifySignature(pubKeyHex string, data []byte, sigHex string) bool {
+	pubBytes, err := hex.DecodeString(pubKeyHex)
+	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
 		return false
 	}
 
-	hash := sha256.Sum256(data)
+	sigBytes, err := hex.DecodeString(sigHex)
+	if err != nil || len(sigBytes) != ed25519.SignatureSize {
+		return false
+	}
 
-	// Signature එකෙන් R සහ S වෙන් කරගැනීම
-	halfLen := len(sigBytes) / 2
-	var r, s big.Int
-	r.SetBytes(sigBytes[:halfLen])
-	s.SetBytes(sigBytes[halfLen:])
+	return ed25519.Verify(pubBytes, data, sigBytes)
+}
 
-	// Public Key එකෙන් X සහ Y වෙන් කරගැනීම
-	pubHalfLen := len(pubKeyBytes) / 2
-	var x, y big.Int
-	x.SetBytes(pubKeyBytes[:pubHalfLen])
-	y.SetBytes(pubKeyBytes[pubHalfLen:])
+// KeyFromHex parses a hex-encoded private key string
+func WalletFromPrivateKeyHex(privHex string) (*Wallet, error) {
+	privBytes, err := hex.DecodeString(privHex)
+	if err != nil || len(privBytes) != ed25519.PrivateKeySize {
+		return nil, errors.New("invalid private key hex length")
+	}
 
-	curve := elliptic.P256()
-	rawPubKey := ecdsa.PublicKey{Curve: curve, X: &x, Y: &y}
+	priv := ed25519.PrivateKey(privBytes)
+	pub := priv.Public().(ed25519.PublicKey)
 
-	return ecdsa.Verify(&rawPubKey, hash[:], &r, &s)
+	return &Wallet{
+		PrivateKey: priv,
+		PublicKey:  pub,
+		Address:    hex.EncodeToString(pub),
+	}, nil
 }

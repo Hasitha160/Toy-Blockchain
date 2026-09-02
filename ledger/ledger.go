@@ -41,22 +41,21 @@ func (l *Ledger) ValidateTransaction(tx block.Transaction) error {
 		return errors.New("transaction amount must be greater than zero")
 	}
 
-	// FAUCET එකට signature අවශ්‍ය නැත
 	if tx.Sender == FaucetAddress {
 		return nil
 	}
 
-	// 1. Digital Signature පරීක්ෂාව
-	if len(tx.PublicKey) == 0 || tx.Signature == "" {
-		return errors.New("transaction must be digitally signed")
+	// 1. Ed25519 Signature Verification
+	if tx.Signature == "" || tx.Sender == "" {
+		return errors.New("missing transaction signature or sender public key")
 	}
 
-	isValidSig := wallet.VerifySignature(tx.PublicKey, tx.HashData(), tx.Signature)
-	if !isValidSig {
-		return errors.New("invalid digital signature: sender authentication failed")
+	valid := wallet.VerifySignature(tx.Sender, tx.HashData(), tx.Signature)
+	if !valid {
+		return errors.New("invalid ed25519 signature")
 	}
 
-	// 2. Overspending පරීක්ෂාව
+	// 2. Overspending Verification
 	currentBalance := l.Balances[tx.Sender]
 	if currentBalance < tx.Amount {
 		return errors.New("insufficient funds: overspending transaction rejected")

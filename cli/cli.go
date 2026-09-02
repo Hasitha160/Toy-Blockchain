@@ -7,169 +7,148 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 	"toyblockchain/block"
 	"toyblockchain/chain"
 	"toyblockchain/ledger"
 	"toyblockchain/p2p"
+	"toyblockchain/wallet"
 )
 
-const DefaultDifficulty = 3
-
 type CLI struct {
-	bc          *chain.Blockchain
-	pendingPool []block.Transaction
-	reader      *bufio.Reader
-	node        *p2p.Node
-	dbFile      string
+	node   *p2p.Node
+	wallet *wallet.Wallet
+	reader *bufio.Reader
 }
 
 func (cli *CLI) Run() {
-	port := flag.String("port", "8001", "Port to run the node on")
-	peer := flag.String("peer", "", "Comma-separated peer addresses (e.g., localhost:8002)")
+	port := flag.String("port", "8001", "Port for this node")
+	peersFlag := flag.String("peers", "", "Comma-separated peer addresses")
 	flag.Parse()
 
-	cli.dbFile = fmt.Sprintf("blockchain_%s.json", *port)
 	cli.reader = bufio.NewReader(os.Stdin)
 
-	// Load or Create Chain
-	bc, err := chain.LoadFromFile(cli.dbFile)
+	w, err := wallet.NewWallet()
 	if err != nil {
-		cli.bc = chain.NewBlockchain(DefaultDifficulty)
-		_ = cli.bc.SaveToFile(cli.dbFile)
-	} else {
-		cli.bc = bc
+		fmt.Printf("Failed to create wallet: %v\n", err)
+		return
 	}
-	cli.pendingPool = []block.Transaction{}
+	cli.wallet = w
 
-	// Peer list සැකසීම
-	var peers []string
-	if *peer != "" {
-		peers = strings.Split(*peer, ",")
+	bc := chain.NewBlockchain(2) // Initial difficulty 2
+	var initialPeers []string
+	if *peersFlag != "" {
+		initialPeers = strings.Split(*peersFlag, ",")
 	}
 
-	// P2P Node එක සාදා Background එකේ Server එක start කිරීම
-	cli.node = p2p.NewNode(*port, peers, cli.bc, cli.dbFile)
+	cli.node = p2p.NewNode(*port, initialPeers, bc)
 	go cli.node.StartServer()
 
-	// Initial Sync: වෙනත් nodes වල chain එකක් ඇත්නම් sync කරගැනීම
-	if len(peers) > 0 {
+	// Initial Sync
+	if len(initialPeers) > 0 {
 		go func() {
-			time.Sleep(1 * time.Second)
-			cli.node.SyncChain()
+			timeSleep()
+			cli.node.SyncWithNetwork()
 		}()
 	}
 
-	cli.menuLoop()
+	cli.menu()
 }
 
-func (cli *CLI) menuLoop() {
-	for {
-		fmt.Printf("\n========== TOY BLOCKCHAIN (Port: %s) ==========\n", cli.node.Port)
-		fmt.Println("1. Add Transaction")
-		fmt.Println("2. Mine Block & Broadcast")
-		fmt.Println("3. Show Blockchain")
-		fmt.Println("4. Show Balances")
-		fmt.Println("5. Validate Blockchain")
-		fmt.Println("6. Sync with Network")
-		fmt.Println("7. Exit")
-		fmt.Print("\nEnter choice (1-7): ")
+func timeSleep() {
+	// brief pause for peer server readiness
+	for i := 0; i < 50000000; i++ {
+	}
+}
 
-		choiceStr, _ := cli.reader.ReadString('\n')
-		choice := strings.TrimSpace(choiceStr)
+func (cli *CLI) menu() {
+	for {
+		fmt.Printf("\n========== NODE :%s (Wallet: %s...) ==========\n", cli.node.Port, cli.wallet.Address[:8])
+		fmt.Println("1. Add Faucet Transaction (Get Coins)")
+		fmt.Println("2. Send Signed Transaction")
+		fmt.Println("3. Mine Mempool Block & Broadcast")
+		fmt.Println("4. Show Balances")
+		fmt.Println("5. Show Chain Dump")
+		fmt.Println("6. Sync with Peers")
+		fmt.Println("7. Exit")
+		fmt.Print("Enter choice (1-7): ")
+
+		choice, _ := cli.reader.ReadString('\n')
+		choice = strings.TrimSpace(choice)
 
 		switch choice {
 		case "1":
-			cli.addTransaction()
+			cli.faucetTx()
 		case "2":
-			cli.mineBlockAndBroadcast()
+			cli.sendTx()
 		case "3":
-			cli.showBlockchain()
+			cli.mineBlock()
 		case "4":
 			cli.showBalances()
 		case "5":
-			cli.validateBlockchain()
+			cli.showChain()
 		case "6":
-			cli.node.SyncChain()
+			cli.node.SyncWithNetwork()
+			fmt.Println("Sync complete.")
 		case "7":
-			fmt.Println("Exiting... Goodbye!")
-			return
-		default:
-			fmt.Println("Invalid option. Please choose between 1 and 7.")
+			os.Exit(0)
 		}
 	}
 }
 
-func (cli *CLI) addTransaction() {
-	fmt.Println("\n--- Add New Transaction ---")
-	fmt.Print("Enter Sender (or FAUCET for new coins): ")
-	sender, _ := cli.reader.ReadString('\n')
-	sender = strings.TrimSpace(sender)
+func (cli *CLI) faucetTx() {
+	tx := block.Transaction{
+		Sender:    ledger.FaucetAddress,
+		Recipient: cli.wallet.Address,
+		Amount:    100,
+	}
+	tx.ID = tx.CalculateID()
+	cli.node.Mempool.Add(tx)
+	go cli.node.BroadcastTx(tx)
+	fmt.Printf("100 coins requested from FAUCET. Added to Mempool.\n")
+}
 
-	fmt.Print("Enter Recipient: ")
-	recipient, _ := cli.reader.ReadString('\n')
-	recipient = strings.TrimSpace(recipient)
+func (cli *CLI) sendTx() {
+	fmt.Print("Enter Recipient Address (Hex): ")
+	to, _ := cli.reader.ReadString('\n')
+	to = strings.TrimSpace(to)
 
 	fmt.Print("Enter Amount: ")
-	amountStr, _ := cli.reader.ReadString('\n')
-	amountStr = strings.TrimSpace(amountStr)
-	amount, err := strconv.ParseFloat(amountStr, 64)
-	if err != nil || amount <= 0 {
-		fmt.Println("Error: Invalid amount entered.")
-		return
-	}
+	amtStr, _ := cli.reader.ReadString('\n')
+	amt, _ := strconv.ParseFloat(strings.TrimSpace(amtStr), 64)
 
-	tx := block.Transaction{Sender: sender, Recipient: recipient, Amount: amount}
-	l := ledger.NewLedger(cli.bc.Blocks)
-	if err := l.ValidateTransaction(tx); err != nil {
-		fmt.Printf("Transaction Rejected: %v\n", err)
-		return
+	tx := block.Transaction{
+		Sender:    cli.wallet.Address,
+		Recipient: to,
+		Amount:    amt,
 	}
+	tx.Signature = cli.wallet.Sign(tx.HashData())
+	tx.ID = tx.CalculateID()
 
-	cli.pendingPool = append(cli.pendingPool, tx)
-	fmt.Println("Transaction added to Pending Pool!")
+	cli.node.Mempool.Add(tx)
+	go cli.node.BroadcastTx(tx)
+	fmt.Println("Transaction signed & broadcasted to peers.")
 }
 
-func (cli *CLI) mineBlockAndBroadcast() {
-	if len(cli.pendingPool) == 0 {
-		fmt.Println("No pending transactions to mine!")
+func (cli *CLI) mineBlock() {
+	b, err := cli.node.MinePendingBlock()
+	if err != nil {
+		fmt.Printf("Mining failed: %v\n", err)
 		return
 	}
-
-	fmt.Printf("Mining a new block with %d transaction(s)...\n", len(cli.pendingPool))
-	minedBlock := cli.bc.AddBlock(cli.pendingPool)
-	_ = cli.bc.SaveToFile(cli.dbFile)
-
-	// Block එක අනිත් peers ලාට Broadcast කිරීම (P2P Gossip)
-	cli.node.BroadcastBlock(minedBlock)
-
-	cli.pendingPool = []block.Transaction{}
-	fmt.Println("Block mined and broadcasted to network successfully!")
-}
-
-func (cli *CLI) showBlockchain() {
-	fmt.Println("\n--- Full Blockchain ---")
-	for _, b := range cli.bc.Blocks {
-		fmt.Printf("\n[Block #%d] Hash: %s | Prev: %s\n", b.Index, b.Hash, b.PrevHash)
-		for _, tx := range b.Transactions {
-			fmt.Printf("  - %s -> %s : %.2f\n", tx.Sender, tx.Recipient, tx.Amount)
-		}
-	}
+	fmt.Printf("Mined Block #%d! Nonce: %d | Hash: %s\n", b.Index, b.Nonce, b.Hash[:16])
 }
 
 func (cli *CLI) showBalances() {
+	l := ledger.NewLedger(cli.node.BC.Blocks)
 	fmt.Println("\n--- Account Balances ---")
-	l := ledger.NewLedger(cli.bc.Blocks)
-	for account, bal := range l.Balances {
-		fmt.Printf("  %-10s : %.2f\n", account, bal)
+	for acc, bal := range l.Balances {
+		fmt.Printf("  %s : %.2f\n", acc, bal)
 	}
 }
 
-func (cli *CLI) validateBlockchain() {
-	isValid, badIndex, err := cli.bc.ValidateChain()
-	if isValid {
-		fmt.Println("Blockchain is VALID!")
-	} else {
-		fmt.Printf("Blockchain INVALID at Block #%d: %v\n", badIndex, err)
+func (cli *CLI) showChain() {
+	fmt.Println("\n--- Current Blockchain ---")
+	for _, b := range cli.node.BC.Blocks {
+		fmt.Printf("[Block #%d] Hash: %s | Prev: %s | Txs: %d\n", b.Index, b.Hash[:12], b.PrevHash[:12], len(b.Transactions))
 	}
 }

@@ -29,13 +29,9 @@ func TestOverspendingRejection(t *testing.T) {
 		Sender:    aliceWallet.Address,
 		Recipient: "Bob",
 		Amount:    150.0,
-		PublicKey: aliceWallet.PublicKey,
 	}
-	sig, err := aliceWallet.Sign(badTx.HashData())
-	if err != nil {
-		t.Fatalf("Failed to sign transaction: %v", err)
-	}
-	badTx.Signature = sig
+	badTx.Signature = aliceWallet.Sign(badTx.HashData())
+	badTx.ID = badTx.CalculateID()
 
 	err = l.ValidateTransaction(badTx)
 	if err == nil {

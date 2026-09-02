@@ -1,0 +1,17 @@
+# Executables
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Binaries for other OS
+*.test
+*.prof
+
+# OS specific files
+.DS_Store
+Thumbs.db
+
+# Test artifacts / Temp data files
+blockchain_8*.json
